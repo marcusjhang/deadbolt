@@ -7,14 +7,17 @@ public enum LockState: String, Codable, Sendable, Equatable {
 }
 
 /// A point-in-time view of the lock state, including the timed-lock deadline
-/// (if any). `lockedUntil` is set only when the lock was taken with a duration.
+/// (if any) and the apps selected for the session. `lockedUntil` and `apps`
+/// are set only when the lock was taken as a timed app-lock session.
 public struct LockSnapshot: Equatable, Sendable {
     public let state: LockState
     public let lockedUntil: Date?
+    public let apps: [String]
 
-    public init(state: LockState, lockedUntil: Date? = nil) {
+    public init(state: LockState, lockedUntil: Date? = nil, apps: [String] = []) {
         self.state = state
         self.lockedUntil = lockedUntil
+        self.apps = apps
     }
 }
 
@@ -41,12 +44,16 @@ public struct LockStore {
         }
         let data = try Data(contentsOf: stateFileURL)
         let container = try DeadboltJSON.decoder.decode(StateContainer.self, from: data)
-        return LockSnapshot(state: container.state, lockedUntil: container.lockedUntil)
+        return LockSnapshot(
+            state: container.state,
+            lockedUntil: container.lockedUntil,
+            apps: container.apps ?? []
+        )
     }
 
-    public func write(_ state: LockState, lockedUntil: Date? = nil) throws {
+    public func write(_ state: LockState, lockedUntil: Date? = nil, apps: [String] = []) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let container = StateContainer(state: state, lockedUntil: lockedUntil)
+        let container = StateContainer(state: state, lockedUntil: lockedUntil, apps: apps)
         let data = try DeadboltJSON.encoder.encode(container)
         try data.write(to: stateFileURL, options: .atomic)
     }
@@ -60,6 +67,7 @@ public struct LockStore {
 private struct StateContainer: Codable {
     let state: LockState
     let lockedUntil: Date?
+    let apps: [String]?
 }
 
 /// Pure lock/unlock decision logic, hardware-independent for testability.
@@ -108,6 +116,55 @@ public enum LockMachine {
     }
 }
 
+/// A timed app-lock session ends on its own: once the deadline passes the lock
+/// and its enforcement are over, and the persisted state can be normalized to
+/// unlocked. Explicit (untimed) locks never expire.
+public enum LockSession {
+    /// Whether a timed lock's deadline has passed at `now`.
+    public static func isExpired(_ snapshot: LockSnapshot, now: Date) -> Bool {
+        guard snapshot.state == .locked, let lockedUntil = snapshot.lockedUntil else {
+            return false
+        }
+        return now >= lockedUntil
+    }
+
+    /// The state that is actually in force at `now`.
+    public static func effectiveState(_ snapshot: LockSnapshot, now: Date) -> LockState {
+        isExpired(snapshot, now: now) ? .unlocked : snapshot.state
+    }
+
+    /// The snapshot with an elapsed session (or a stale unlocked snapshot)
+    /// cleared, ready to be persisted.
+    public static func normalized(_ snapshot: LockSnapshot, now: Date) -> LockSnapshot {
+        guard snapshot.state == .locked, !isExpired(snapshot, now: now) else {
+            return LockSnapshot(state: .unlocked)
+        }
+        return snapshot
+    }
+
+    /// The apps enforced for this session: the persistent block list plus the
+    /// apps selected when the session started, without duplicates.
+    public static func enforcedApps(blockList: BlockList, snapshot: LockSnapshot) -> [String] {
+        var apps = blockList.apps
+        for app in snapshot.apps where !apps.contains(app) {
+            apps.append(app)
+        }
+        return apps
+    }
+
+    /// Trims, drops empty entries, and de-duplicates an app selection while
+    /// preserving the user's order.
+    public static func normalizeApps(_ apps: [String]) -> [String] {
+        var normalized: [String] = []
+        for app in apps {
+            let trimmed = app.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !normalized.contains(trimmed) else { continue }
+            normalized.append(trimmed)
+        }
+        return normalized
+    }
+}
+
 public enum LockGuardError: Error, Equatable, CustomStringConvertible {
     case locked(operation: String)
 
@@ -120,10 +177,16 @@ public enum LockGuardError: Error, Equatable, CustomStringConvertible {
 }
 
 /// Refuses changes that could end a lock without the enrolled key: changing
-/// keys, resetting state, or removing entries from the block list.
+/// keys, resetting state, or removing entries from the block list. A timed
+/// session whose deadline has passed no longer locks anything.
 public enum LockGuard {
-    public static func requireUnlocked(_ store: LockStore, for operation: String) throws {
-        if try store.read() == .locked {
+    public static func requireUnlocked(
+        _ store: LockStore,
+        for operation: String,
+        now: Date = Clock.now()
+    ) throws {
+        let snapshot = try store.readSnapshot()
+        if LockSession.effectiveState(snapshot, now: now) == .locked {
             throw LockGuardError.locked(operation: operation)
         }
     }

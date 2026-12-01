@@ -54,7 +54,7 @@ func printUsage() {
     print("  enroll <selector> [--label NAME] [--allow-weak] [--allow-internal] [--fake <fixture.json>]")
     print("  keys [--json]")
     print("  unenroll <selector-or-label>")
-    print("  lock [--for <minutes>]")
+    print("  lock [--for <minutes>] [--app <bundle-id>]...")
     print("  unlock [--fake <fixture.json>]")
     print("  status [--json] [--fake <fixture.json>]")
     print("  config get <key>")
@@ -236,12 +236,21 @@ func runLock(_ arguments: [String]) {
         } else {
             lockedUntil = nil
         }
-        try LockStore(directory: StateDirectory.resolve()).write(.locked, lockedUntil: lockedUntil)
+        let apps = LockSession.normalizeApps(values(for: "--app", in: arguments))
+        try LockStore(directory: StateDirectory.resolve())
+            .write(.locked, lockedUntil: lockedUntil, apps: apps)
         print("locked")
         if let lockedUntil {
             print("lockedUntil: \(Clock.formatRFC3339(lockedUntil))")
         }
-        enforceAfterLockChange(arguments: arguments, state: .locked)
+        if !apps.isEmpty {
+            print("apps: \(apps.joined(separator: ","))")
+        }
+        enforceAfterLockChange(
+            arguments: arguments,
+            snapshot: LockSnapshot(state: .locked, lockedUntil: lockedUntil, apps: apps),
+            now: now
+        )
     } catch {
         fputs("error: \(error)\n", stderr)
         exit(1)
@@ -253,6 +262,18 @@ func runUnlock(_ arguments: [String]) {
         let store = LockStore(directory: StateDirectory.resolve())
         let snapshot = try store.readSnapshot()
         let now = Clock.now()
+
+        // An elapsed timed session is already over: nothing to unlock.
+        if LockSession.effectiveState(snapshot, now: now) == .unlocked {
+            try store.write(.unlocked)
+            print("unlocked")
+            enforceAfterLockChange(
+                arguments: arguments,
+                snapshot: LockSnapshot(state: .unlocked),
+                now: now
+            )
+            return
+        }
 
         if let remaining = LockMachine.remainingMinutes(lockedUntil: snapshot.lockedUntil, now: now) {
             fputs("error: timed lock active, \(remaining) minute(s) remaining\n", stderr)
@@ -268,7 +289,11 @@ func runUnlock(_ arguments: [String]) {
         }
         try store.write(.unlocked)
         print("unlocked")
-        enforceAfterLockChange(arguments: arguments, state: .unlocked)
+        enforceAfterLockChange(
+            arguments: arguments,
+            snapshot: LockSnapshot(state: .unlocked),
+            now: now
+        )
     } catch {
         fputs("error: \(error)\n", stderr)
         exit(1)
@@ -276,19 +301,21 @@ func runUnlock(_ arguments: [String]) {
 }
 
 /// After a lock/unlock, applies or clears enforcement when a hosts path is
-/// configured. Never fails the command: a non-writable hosts file is reported
-/// and the command continues.
-func enforceAfterLockChange(arguments: [String], state: LockState) {
-    guard let hostsPath = configuredHostsPath(arguments: arguments) else { return }
+/// configured, or when the lock was started for specific apps. Never fails the
+/// command: a non-writable hosts file is reported and the command continues.
+func enforceAfterLockChange(arguments: [String], snapshot: LockSnapshot, now: Date) {
+    let hostsPath = configuredHostsPath(arguments: arguments)
+    guard hostsPath != nil || !snapshot.apps.isEmpty else { return }
     do {
         let blockList = try BlockStore(directory: StateDirectory.resolve()).load()
         let terminator = try resolveTerminator()
         let report = try Enforcer.run(
-            state: state,
+            snapshot: snapshot,
             blockList: blockList,
-            hostsBlocker: HostsBlocker(hostsPath: hostsPath),
+            hostsBlocker: hostsPath.map { HostsBlocker(hostsPath: $0) },
             terminator: terminator,
-            dryRun: false
+            dryRun: false,
+            now: now
         )
         printEnforcement(report)
     } catch {
@@ -302,28 +329,35 @@ func runStatus(_ arguments: [String]) {
         let store = LockStore(directory: StateDirectory.resolve())
         let snapshot = try store.readSnapshot()
         let now = Clock.now()
+        let state = LockSession.effectiveState(snapshot, now: now)
+        let activeUntil = state == .locked ? snapshot.lockedUntil : nil
+        let sessionApps = state == .locked ? snapshot.apps : []
         let keys = try KeyRegistry(directory: StateDirectory.resolve()).load()
         let source = try resolveSource(arguments: arguments)
         let devices = try source.listDevices()
         let attached = LockMachine.attachedKey(devices: devices, keys: keys)
-        let remaining = LockMachine.remainingMinutes(lockedUntil: snapshot.lockedUntil, now: now)
+        let remaining = LockMachine.remainingMinutes(lockedUntil: activeUntil, now: now)
 
         if json {
             let report = StatusReport(
-                state: snapshot.state.rawValue,
+                state: state.rawValue,
                 attachedKey: attached?.label,
-                lockedUntil: snapshot.lockedUntil,
-                remainingMinutes: remaining
+                lockedUntil: activeUntil,
+                remainingMinutes: remaining,
+                sessionApps: sessionApps
             )
             let data = try DeadboltJSON.encoder.encode(report)
             print(String(data: data, encoding: .utf8) ?? "")
         } else {
-            print("state: \(snapshot.state.rawValue)")
-            if let lockedUntil = snapshot.lockedUntil {
-                print("lockedUntil: \(Clock.formatRFC3339(lockedUntil))")
+            print("state: \(state.rawValue)")
+            if let activeUntil {
+                print("lockedUntil: \(Clock.formatRFC3339(activeUntil))")
                 if let remaining {
                     print("remainingMinutes: \(remaining)")
                 }
+            }
+            if !sessionApps.isEmpty {
+                print("sessionApps: \(sessionApps.joined(separator: ","))")
             }
             print("attachedKey: \(attached?.label ?? "none")")
         }
@@ -354,6 +388,7 @@ private struct StatusReport: Encodable {
     let attachedKey: String?
     let lockedUntil: Date?
     let remainingMinutes: Int?
+    let sessionApps: [String]
 }
 
 func runBlock(_ arguments: [String]) {
@@ -419,15 +454,16 @@ func runEnforce(_ arguments: [String]) {
     )
     do {
         let stateDir = StateDirectory.resolve()
-        let state = try LockStore(directory: stateDir).read()
+        let snapshot = try LockStore(directory: stateDir).readSnapshot()
         let blockList = try BlockStore(directory: stateDir).load()
         let terminator = try resolveTerminator()
         let report = try Enforcer.run(
-            state: state,
+            snapshot: snapshot,
             blockList: blockList,
             hostsBlocker: HostsBlocker(hostsPath: hostsPath),
             terminator: terminator,
-            dryRun: dryRun
+            dryRun: dryRun,
+            now: Clock.now()
         )
         printEnforcement(report)
     } catch {
@@ -544,19 +580,26 @@ private func watchPass(arguments: [String]) -> WatchOutcome? {
     do {
         let store = LockStore(directory: stateDir)
         let snapshot = try store.readSnapshot()
+        let now = Clock.now()
         let lockOnKeyRemoval = try ConfigStore(directory: stateDir).lockOnKeyRemoval()
         let keys = try KeyRegistry(directory: stateDir).load()
         let source = try resolveSource(arguments: arguments)
         let devices = try source.listDevices()
         let attached = LockMachine.attachedKey(devices: devices, keys: keys) != nil
 
-        let next = Watch.nextState(
-            current: snapshot.state,
+        let nextState = Watch.nextState(
+            snapshot: snapshot,
             lockOnKeyRemoval: lockOnKeyRemoval,
-            attachedKey: attached
+            attachedKey: attached,
+            now: now
         )
-        if next != snapshot.state {
-            try store.write(next, lockedUntil: next == .locked ? snapshot.lockedUntil : nil)
+        let next = LockSnapshot(
+            state: nextState,
+            lockedUntil: nextState == .locked ? snapshot.lockedUntil : nil,
+            apps: nextState == .locked ? snapshot.apps : []
+        )
+        if next != snapshot {
+            try store.write(next.state, lockedUntil: next.lockedUntil, apps: next.apps)
         }
 
         let blockList = try BlockStore(directory: stateDir).load()
@@ -564,13 +607,14 @@ private func watchPass(arguments: [String]) -> WatchOutcome? {
         let hostsPath = configuredHostsPath(arguments: arguments)
             ?? HostsPath.resolve(explicit: nil, environment: ProcessInfo.processInfo.environment)
         let report = try Enforcer.run(
-            state: next,
+            snapshot: next,
             blockList: blockList,
             hostsBlocker: HostsBlocker(hostsPath: hostsPath),
             terminator: terminator,
-            dryRun: false
+            dryRun: false,
+            now: now
         )
-        return WatchOutcome(state: next, hostsAction: report.hostsAction)
+        return WatchOutcome(state: next.state, hostsAction: report.hostsAction)
     } catch {
         fputs("error: \(error)\n", stderr)
         return nil
@@ -620,14 +664,16 @@ func printEnforcement(_ report: EnforcementResult) {
     case (.cleared, true): action = "would-clear"
     case (.applied, false): action = "applied"
     case (.cleared, false): action = "cleared"
+    case (.skipped, _): action = "skipped"
     }
     print("hosts: \(action)")
+    guard report.hostsAction != .cleared else { return }
+    if report.dryRun {
+        print("apps would terminate: \(report.appsTerminated)")
+    } else {
+        print("apps terminated: \(report.appsTerminated)")
+    }
     if report.hostsAction == .applied {
-        if report.dryRun {
-            print("apps would terminate: \(report.appsTerminated)")
-        } else {
-            print("apps terminated: \(report.appsTerminated)")
-        }
         print("domains: \(report.domains)")
     }
 }
@@ -655,6 +701,17 @@ func value(for flag: String, in arguments: [String]) -> String? {
         return nil
     }
     return arguments[index + 1]
+}
+
+/// Every value supplied for a repeatable flag, in order.
+func values(for flag: String, in arguments: [String]) -> [String] {
+    var result: [String] = []
+    for (index, argument) in arguments.enumerated() where argument == flag {
+        if index + 1 < arguments.count {
+            result.append(arguments[index + 1])
+        }
+    }
+    return result
 }
 
 func selectDevice(_ selector: String, from devices: [USBDeviceIdentity]) -> USBDeviceIdentity? {

@@ -44,12 +44,15 @@ struct DeadboltApp: App {
         } label: {
             Image(systemName: viewModel.snapshot.symbolName)
         }
+        .menuBarExtraStyle(.window)
     }
 }
 
 @MainActor
 final class DeadboltViewModel: ObservableObject {
     @Published var snapshot: MenuBarModel
+    @Published var selectedApps: Set<String> = []
+    @Published var durationMinutes = 25
     private let controller: DeadboltController
     private var refreshTask: Task<Void, Never>?
 
@@ -67,6 +70,23 @@ final class DeadboltViewModel: ObservableObject {
 
     func refresh() {
         snapshot = controller.refresh()
+        // Keep only selections that are still running and offered.
+        let offered = Set(snapshot.availableApps.map(\.bundleIdentifier))
+        selectedApps.formIntersection(offered)
+    }
+
+    func setSelected(_ app: RunningApp, isSelected: Bool) {
+        if isSelected {
+            selectedApps.insert(app.bundleIdentifier)
+        } else {
+            selectedApps.remove(app.bundleIdentifier)
+        }
+    }
+
+    func startSession() {
+        controller.startTimedSession(minutes: durationMinutes, apps: Array(selectedApps))
+        selectedApps.removeAll()
+        refresh()
     }
 
     func lock() {
@@ -85,18 +105,80 @@ struct MenuBarMenu: View {
 
     var body: some View {
         let model = viewModel.snapshot
-        VStack(alignment: .leading, spacing: 6) {
-            Text("State: \(model.statusText)")
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: model.symbolName)
+                Text("Deadbolt")
+                    .font(.headline)
+                Spacer()
+                Text(model.statusText)
+                    .foregroundStyle(.secondary)
+            }
             Text("Key: \(model.attachedKeyDescription)")
+                .font(.callout)
             if let remaining = model.remainingTimeString {
                 Text(remaining)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
+            if !model.sessionApps.isEmpty {
+                Text("Blocking: \(model.sessionApps.joined(separator: ", "))")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
             Divider()
-            Button("Lock") { viewModel.lock() }
-                .disabled(model.state == .locked)
-            Button("Unlock") { viewModel.unlock() }
-                .disabled(!model.unlockEnabled)
+
+            if model.state == .locked {
+                Text("Blocked apps are terminated again if they relaunch.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Apps to block")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if model.availableApps.isEmpty {
+                    Text("No running apps")
+                        .font(.caption)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(model.availableApps, id: \.bundleIdentifier) { app in
+                                Toggle(isOn: Binding(
+                                    get: { viewModel.selectedApps.contains(app.bundleIdentifier) },
+                                    set: { viewModel.setSelected(app, isSelected: $0) }
+                                )) {
+                                    Text(app.name)
+                                }
+                                .toggleStyle(.checkbox)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 160)
+                }
+                Stepper(
+                    "Lock for \(viewModel.durationMinutes) min",
+                    value: $viewModel.durationMinutes,
+                    in: 5...240,
+                    step: 5
+                )
+                Button("Start Timed Lock") {
+                    viewModel.startSession()
+                }
+                .disabled(viewModel.selectedApps.isEmpty)
+            }
+
             Divider()
+
+            HStack {
+                Button("Lock") { viewModel.lock() }
+                    .disabled(model.state == .locked)
+                Button("Unlock") { viewModel.unlock() }
+                    .disabled(!model.unlockEnabled)
+            }
+
+            Divider()
+
             if model.enrolledKeys.isEmpty {
                 Text("No keys enrolled")
             } else {
@@ -104,11 +186,14 @@ struct MenuBarMenu: View {
                     Text("\(key.label) (\(key.tier.rawValue))")
                 }
             }
+
             Divider()
+
             Button("Quit Deadbolt") {
                 NSApplication.shared.terminate(nil)
             }
         }
         .padding()
+        .frame(width: 320)
     }
 }

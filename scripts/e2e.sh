@@ -381,6 +381,58 @@ echo "== advancing DEADBOLT_NOW past lockedUntil lets unlock succeed =="
 DEADBOLT_STATE_DIR="$TIMED_STATE" DEADBOLT_NOW="$LATER" "$BIN/deadboltctl" unlock --fake "$KEYS_FIXTURE"
 [[ "$(DEADBOLT_STATE_DIR="$TIMED_STATE" DEADBOLT_NOW="$LATER" "$BIN/deadboltctl" status --fake "$KEYS_FIXTURE")" == *'state: unlocked'* ]]
 
+echo "== timed app session: lock --for with --app terminates the selected app and persists the session =="
+SESSION_STATE="$(mktemp -d -t deadbolt-state-session)"
+SESSION_HOSTS="$(mktemp -t deadbolt-hosts-session)"
+SESSION_APPS="$(mktemp -t deadbolt-apps-session).json"
+SKIP_STATE="$(mktemp -d -t deadbolt-state-session-skip)"
+trap 'rm -f "$FIXTURE" "$KEYS_FIXTURE" "$EMPTY_FIXTURE" "$HOSTS_FILE" "$APPS_FILE" "$NOTWRITABLE_HOSTS" "$LOCK_ENFORCE_HOSTS" "$NOTWRITABLE_LOCK_HOSTS" "$DIAG_FILE" "$WATCH_HOSTS" "$WATCH_APPS" "$SESSION_HOSTS" "$SESSION_APPS"; rm -rf "$STATE_DIR" "$E_STATE" "$D_STATE" "$I_STATE" "$BLOCK_STATE" "$NOTWRITABLE_STATE" "$LOCK_ENFORCE_STATE" "$NOTWRITABLE_LOCK_STATE" "$DIAG_STATE" "$TIMED_STATE" "$CFG_STATE" "$WATCH_STATE" "$SESSION_STATE" "$SKIP_STATE"' EXIT
+printf '# keep\n' > "$SESSION_HOSTS"
+cat > "$SESSION_APPS" <<'JSON'
+[
+  {"bundleIdentifier": "com.apple.Safari", "name": "Safari"},
+  {"bundleIdentifier": "com.apple.Mail", "name": "Mail"}
+]
+JSON
+DEADBOLT_STATE_DIR="$SESSION_STATE" "$BIN/deadboltctl" block add-app com.apple.Mail
+
+SESSION_NOW="2026-02-01T09:00:00Z"
+SESSION_END="2026-02-01T09:30:00Z"
+SESSION_OUT="$(DEADBOLT_STATE_DIR="$SESSION_STATE" DEADBOLT_NOW="$SESSION_NOW" DEADBOLT_FAKE_APPS="$SESSION_APPS" "$BIN/deadboltctl" lock --for 30 --app com.apple.Safari --hosts-path "$SESSION_HOSTS")"
+echo "$SESSION_OUT"
+[[ "$SESSION_OUT" == *'apps terminated: 1'* ]]
+grep -q 'BEGIN DEADBOLT' "$SESSION_HOSTS"
+
+echo "== status reports the active session's deadline and apps =="
+SESSION_STATUS="$(DEADBOLT_STATE_DIR="$SESSION_STATE" DEADBOLT_NOW="$SESSION_NOW" DEADBOLT_FAKE_DEVICES="$EMPTY_FIXTURE" "$BIN/deadboltctl" status --json)"
+echo "$SESSION_STATUS"
+[[ "$SESSION_STATUS" == *'"state" : "locked"'* ]]
+[[ "$SESSION_STATUS" == *'"remainingMinutes" : 30'* ]]
+[[ "$SESSION_STATUS" == *'"sessionApps"'* ]]
+[[ "$SESSION_STATUS" == *'com.apple.Safari'* ]]
+
+echo "== a blocked app relaunched during the session is terminated again =="
+RELAUNCH_OUT="$(DEADBOLT_STATE_DIR="$SESSION_STATE" DEADBOLT_NOW="$SESSION_NOW" DEADBOLT_FAKE_APPS="$SESSION_APPS" "$BIN/deadboltctl" enforce --hosts-path "$SESSION_HOSTS")"
+echo "$RELAUNCH_OUT"
+[[ "$RELAUNCH_OUT" == *'apps terminated: 2'* ]]
+
+echo "== once the deadline passes the session is over: no app termination, hosts cleared =="
+DEADBOLT_STATE_DIR="$SESSION_STATE" DEADBOLT_NOW="$SESSION_END" DEADBOLT_FAKE_DEVICES="$EMPTY_FIXTURE" "$BIN/deadboltctl" status | grep -q 'state: unlocked'
+WATCH_EXPIRED="$(DEADBOLT_STATE_DIR="$SESSION_STATE" DEADBOLT_NOW="$SESSION_END" DEADBOLT_FAKE_DEVICES="$EMPTY_FIXTURE" DEADBOLT_FAKE_APPS="$SESSION_APPS" "$BIN/deadboltctl" watch --once --hosts-path "$SESSION_HOSTS")"
+echo "$WATCH_EXPIRED"
+[[ "$WATCH_EXPIRED" == *'state: unlocked'* ]]
+[[ "$WATCH_EXPIRED" == *'hosts: cleared'* ]]
+[[ "$WATCH_EXPIRED" != *'apps terminated:'* ]]
+! grep -q 'BEGIN DEADBOLT' "$SESSION_HOSTS"
+grep -q '# keep' "$SESSION_HOSTS"
+DEADBOLT_STATE_DIR="$SESSION_STATE" DEADBOLT_NOW="$SESSION_END" "$BIN/deadboltctl" unlock --fake "$EMPTY_FIXTURE" | grep -q 'unlocked'
+
+echo "== an app-only session enforces apps even without a hosts path =="
+SKIP_OUT="$(DEADBOLT_STATE_DIR="$SKIP_STATE" DEADBOLT_FAKE_APPS="$SESSION_APPS" "$BIN/deadboltctl" lock --for 10 --app com.apple.Safari)"
+echo "$SKIP_OUT"
+[[ "$SKIP_OUT" == *'hosts: skipped'* ]]
+[[ "$SKIP_OUT" == *'apps terminated: 1'* ]]
+
 echo "== config get/set/list for lockOnKeyRemoval =="
 [[ "$(DEADBOLT_STATE_DIR="$CFG_STATE" "$BIN/deadboltctl" config get lockOnKeyRemoval)" == "off" ]]
 DEADBOLT_STATE_DIR="$CFG_STATE" "$BIN/deadboltctl" config set lockOnKeyRemoval on

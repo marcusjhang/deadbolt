@@ -58,7 +58,9 @@ public enum Diagnostics {
         hostsPath: String,
         deviceSource: DeviceSource
     ) -> DiagnosticsReport {
-        let state = (try? LockStore(directory: stateDirectory).read()) ?? .unlocked
+        let snapshot = (try? LockStore(directory: stateDirectory).readSnapshot())
+            ?? LockSnapshot(state: .unlocked)
+        let state = LockSession.effectiveState(snapshot, now: Clock.now())
         let model = MenuBarModel(
             deviceSource: deviceSource,
             registry: KeyRegistry(directory: stateDirectory),

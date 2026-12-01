@@ -10,19 +10,25 @@ public struct MenuBarModel: Equatable, Sendable {
     public let now: Date
     public let devices: [USBDeviceIdentity]
     public let keys: [KeyRecord]
+    public let sessionApps: [String]
+    public let availableApps: [RunningApp]
 
     public init(
         state: LockState,
         devices: [USBDeviceIdentity],
         keys: [KeyRecord],
         lockedUntil: Date? = nil,
-        now: Date = Date()
+        now: Date = Date(),
+        sessionApps: [String] = [],
+        availableApps: [RunningApp] = []
     ) {
         self.state = state
         self.lockedUntil = lockedUntil
         self.now = now
         self.devices = devices
         self.keys = keys
+        self.sessionApps = sessionApps
+        self.availableApps = availableApps
     }
 
     /// Convenience initializer backed by a device source and key registry, so
@@ -34,14 +40,18 @@ public struct MenuBarModel: Equatable, Sendable {
         registry: KeyRegistry,
         state: LockState,
         lockedUntil: Date? = nil,
-        now: Date = Date()
+        now: Date = Date(),
+        sessionApps: [String] = [],
+        availableApps: [RunningApp] = []
     ) {
         self.init(
             state: state,
             devices: (try? deviceSource.listDevices()) ?? [],
             keys: (try? registry.load()) ?? [],
             lockedUntil: lockedUntil,
-            now: now
+            now: now,
+            sessionApps: sessionApps,
+            availableApps: availableApps
         )
     }
 

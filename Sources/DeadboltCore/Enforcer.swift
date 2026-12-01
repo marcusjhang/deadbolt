@@ -5,6 +5,7 @@ public struct EnforcementResult: Equatable, Sendable {
     public enum HostsAction: String, Equatable, Sendable {
         case applied
         case cleared
+        case skipped
     }
 
     public let hostsAction: HostsAction
@@ -20,42 +21,57 @@ public struct EnforcementResult: Equatable, Sendable {
     }
 }
 
-/// Applies or clears enforcement based on the lock state. Locked applies the
-/// hosts block and terminates blocked apps; unlocked clears the hosts block.
-/// `--dry-run` reports the would-be actions without changing anything.
+/// Applies or clears enforcement for a lock snapshot. A locked, unexpired
+/// session blocks domains and terminates the apps selected for the session plus
+/// the apps on the persistent block list; an unlocked or elapsed session clears
+/// the hosts block. `--dry-run` reports the would-be actions without changing
+/// anything.
+///
+/// App termination is attempted even when the hosts file cannot be written, so
+/// a non-root process still enforces apps; the hosts error is rethrown after the
+/// apps have been handled.
 public enum Enforcer {
     public static func run(
-        state: LockState,
+        snapshot: LockSnapshot,
         blockList: BlockList,
-        hostsBlocker: HostsBlocker,
+        hostsBlocker: HostsBlocker?,
         terminator: AppTerminator,
-        dryRun: Bool
+        dryRun: Bool,
+        now: Date
     ) throws -> EnforcementResult {
-        switch state {
+        switch LockSession.effectiveState(snapshot, now: now) {
         case .locked:
-            if !dryRun {
-                try hostsBlocker.apply(domains: blockList.domains)
+            var hostsError: Error?
+            if !dryRun, let hostsBlocker {
+                do {
+                    try hostsBlocker.apply(domains: blockList.domains)
+                } catch {
+                    hostsError = error
+                }
             }
             let blockedApps = try terminator.blockedRunningApps(
-                bundleIdentifiers: Set(blockList.apps)
+                bundleIdentifiers: Set(
+                    LockSession.enforcedApps(blockList: blockList, snapshot: snapshot)
+                )
             )
             if !dryRun {
                 for app in blockedApps {
                     try terminator.terminate(app)
                 }
             }
+            if let hostsError { throw hostsError }
             return EnforcementResult(
-                hostsAction: .applied,
+                hostsAction: hostsBlocker == nil ? .skipped : .applied,
                 domains: blockList.domains.count,
                 appsTerminated: blockedApps.count,
                 dryRun: dryRun
             )
         case .unlocked:
-            if !dryRun {
+            if !dryRun, let hostsBlocker {
                 try hostsBlocker.clear()
             }
             return EnforcementResult(
-                hostsAction: .cleared,
+                hostsAction: hostsBlocker == nil ? .skipped : .cleared,
                 domains: 0,
                 appsTerminated: 0,
                 dryRun: dryRun

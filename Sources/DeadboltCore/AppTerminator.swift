@@ -16,6 +16,10 @@ public struct RunningApp: Codable, Equatable, Sendable {
 /// blocked set. Real implementations act on the system; fakes record the
 /// requests so tests and e2e never touch real processes.
 public protocol AppTerminator {
+    /// Every running application that has a bundle identifier, for the app
+    /// picker in the menu bar.
+    func runningApps() throws -> [RunningApp]
+
     /// The running applications whose bundle identifier is in
     /// `bundleIdentifiers`.
     func blockedRunningApps(bundleIdentifiers: Set<String>) throws -> [RunningApp]
@@ -27,6 +31,15 @@ public protocol AppTerminator {
 /// The real, system-backed terminator using `NSWorkspace`.
 public struct SystemAppTerminator: AppTerminator {
     public init() {}
+
+    public func runningApps() throws -> [RunningApp] {
+        NSWorkspace.shared.runningApplications.compactMap { app in
+            guard let id = app.bundleIdentifier, app.activationPolicy == .regular else {
+                return nil
+            }
+            return RunningApp(bundleIdentifier: id, name: app.localizedName ?? id)
+        }
+    }
 
     public func blockedRunningApps(bundleIdentifiers: Set<String>) throws -> [RunningApp] {
         NSWorkspace.shared.runningApplications.compactMap { app in
@@ -61,6 +74,10 @@ public final class FakeAppTerminator: AppTerminator {
         let data = try Data(contentsOf: url)
         let running = try DeadboltJSON.decoder.decode([RunningApp].self, from: data)
         self.init(running: running)
+    }
+
+    public func runningApps() throws -> [RunningApp] {
+        running
     }
 
     public func blockedRunningApps(bundleIdentifiers: Set<String>) throws -> [RunningApp] {

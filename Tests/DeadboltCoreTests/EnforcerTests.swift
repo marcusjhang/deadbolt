@@ -40,11 +40,12 @@ final class EnforcerTests: XCTestCase {
         ])
 
         let report = try Enforcer.run(
-            state: .locked,
+            snapshot: LockSnapshot(state: .locked),
             blockList: BlockList(domains: ["example.com"], apps: ["com.apple.Safari"]),
             hostsBlocker: HostsBlocker(hostsPath: path),
             terminator: terminator,
-            dryRun: false
+            dryRun: false,
+            now: Date()
         )
 
         XCTAssertEqual(report.hostsAction, .applied)
@@ -61,11 +62,12 @@ final class EnforcerTests: XCTestCase {
         ])
 
         let report = try Enforcer.run(
-            state: .locked,
+            snapshot: LockSnapshot(state: .locked),
             blockList: BlockList(domains: ["example.com"], apps: ["com.apple.Safari"]),
             hostsBlocker: HostsBlocker(hostsPath: path),
             terminator: terminator,
-            dryRun: true
+            dryRun: true,
+            now: Date()
         )
 
         XCTAssertEqual(report.hostsAction, .applied)
@@ -82,11 +84,12 @@ final class EnforcerTests: XCTestCase {
         XCTAssertTrue(try read(path).contains(HostsBlocker.startMarker))
 
         let report = try Enforcer.run(
-            state: .unlocked,
+            snapshot: LockSnapshot(state: .unlocked),
             blockList: BlockList(domains: ["example.com"]),
             hostsBlocker: blocker,
             terminator: FakeAppTerminator(running: []),
-            dryRun: false
+            dryRun: false,
+            now: Date()
         )
 
         XCTAssertEqual(report.hostsAction, .cleared)
