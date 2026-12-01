@@ -521,6 +521,9 @@ plutil -lint "$PLIST"
 PLIST_EXEC="$(plutil -extract ProgramArguments.0 raw "$PLIST")"
 [[ "$PLIST_EXEC" = /* ]]
 [[ "$PLIST_EXEC" == */deadboltctl ]]
+# The agent must point at the real binary, not at $PWD/deadboltctl when the
+# CLI was invoked by name through PATH.
+[[ -x "$PLIST_EXEC" ]]
 [[ "$(plutil -extract EnvironmentVariables.DEADBOLT_STATE_DIR raw "$PLIST")" == "$AGENT_STATE" ]]
 [[ "$(plutil -extract EnvironmentVariables.DEADBOLT_HOSTS_PATH raw "$PLIST")" == "$AGENT_HOSTS" ]]
 grep -q "^bootstrap gui/$UID $PLIST$" "$AGENT_LOG"
@@ -539,6 +542,11 @@ echo "== agent uninstall removes the plist and is idempotent =="
 [[ ! -f "$PLIST" ]]
 "${AGENT_ENV[@]}" "$BIN/deadboltctl" agent uninstall
 [[ "$("${AGENT_ENV[@]}" "$BIN/deadboltctl" agent status)" == *'state: not installed'* ]]
+
+echo "== agent install resolves the binary when invoked by name through PATH =="
+( PATH="$BIN:$PATH"; "${AGENT_ENV[@]}" deadboltctl agent install )
+[[ -x "$(plutil -extract ProgramArguments.0 raw "$PLIST")" ]]
+"${AGENT_ENV[@]}" "$BIN/deadboltctl" agent uninstall
 
 echo "== a persisted lock outlives the UI and only an enrolled key arrival ends it =="
 printf '# keep\n' > "$KEY_ARRIVAL_HOSTS"

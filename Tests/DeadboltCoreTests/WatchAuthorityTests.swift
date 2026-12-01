@@ -19,17 +19,17 @@ final class WatchAuthorityTests: XCTestCase {
         vendorID: 1234, productID: 5678, serialNumber: "OTHER-SERIAL-99"
     )
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("deadbolt-watch-tests-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         store = LockStore(directory: directory)
         clock = TestClock(start)
         hostsPath = directory.appendingPathComponent("hosts").path
         FileManager.default.createFile(atPath: hostsPath, contents: Data("# keep\n".utf8))
         terminator = FakeAppTerminator(running: [])
-        try? KeyRegistry(directory: directory).enroll(
+        try KeyRegistry(directory: directory).enroll(
             KeyRecord(
                 fingerprint: enrolledDevice.fingerprint,
                 tier: .A,

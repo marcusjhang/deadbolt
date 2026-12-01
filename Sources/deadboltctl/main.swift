@@ -558,7 +558,7 @@ func runAgent(_ arguments: [String]) {
         case "install":
             try manager.install()
             if json {
-                printAgentStatus(manager.status())
+                try printAgentStatus(manager.status())
             } else {
                 print("installed \(LaunchAgentManager.label)")
                 print("plist: \(manager.plistURL.path)")
@@ -566,14 +566,14 @@ func runAgent(_ arguments: [String]) {
         case "uninstall":
             try manager.uninstall()
             if json {
-                printAgentStatus(manager.status())
+                try printAgentStatus(manager.status())
             } else {
                 print("uninstalled \(LaunchAgentManager.label)")
             }
         case "status":
             let status = manager.status()
             if json {
-                printAgentStatus(status)
+                try printAgentStatus(status)
             } else {
                 print("installed: \(status.installed ? "yes" : "no")")
                 print("loaded: \(status.loaded ? "yes" : "no")")
@@ -589,13 +589,13 @@ func runAgent(_ arguments: [String]) {
     }
 }
 
-private func printAgentStatus(_ status: LaunchAgentStatus) {
+private func printAgentStatus(_ status: LaunchAgentStatus) throws {
     let report = AgentStatusReport(
         installed: status.installed,
         loaded: status.loaded,
         state: status.state
     )
-    let data = try! DeadboltJSON.encoder.encode(report)
+    let data = try DeadboltJSON.encoder.encode(report)
     print(String(data: data, encoding: .utf8) ?? "")
 }
 
@@ -621,6 +621,9 @@ func resolveLaunchAgentManager() -> LaunchAgentManager {
 }
 
 func absoluteExecutablePath() -> String {
+    if let path = Bundle.main.executablePath, !path.isEmpty {
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+    }
     let argument = CommandLine.arguments.first ?? "deadboltctl"
     let url: URL
     if argument.hasPrefix("/") {
