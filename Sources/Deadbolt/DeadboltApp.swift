@@ -122,7 +122,7 @@ struct MenuBarMenu: View {
                     .foregroundStyle(.secondary)
             }
             if !model.sessionApps.isEmpty {
-                Text("Blocking: \(model.sessionApps.joined(separator: ", "))")
+                Text("Blocking: \(model.sessionApps.map(displayName(forBundleID:)).joined(separator: ", "))")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -154,7 +154,9 @@ struct MenuBarMenu: View {
                             }
                         }
                     }
-                    .frame(maxHeight: 160)
+                    // A ScrollView in a menu-bar window collapses to one row
+                    // unless it gets an explicit height.
+                    .frame(height: min(CGFloat(model.availableApps.count) * 22, 160))
                 }
                 Stepper(
                     "Lock for \(viewModel.durationMinutes) min",
@@ -196,4 +198,14 @@ struct MenuBarMenu: View {
         .padding()
         .frame(width: 320)
     }
+}
+
+/// The app's display name for a bundle identifier, falling back to the identifier.
+@MainActor
+func displayName(forBundleID bundleID: String) -> String {
+    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+        return bundleID
+    }
+    return FileManager.default.displayName(atPath: url.path)
+        .replacingOccurrences(of: ".app", with: "")
 }
