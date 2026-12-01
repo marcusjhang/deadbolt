@@ -27,6 +27,7 @@ agents:
 gates:
   spec_approval: true
   verify_quorum: 2
+  code_review: { max_highs: 2, max_rounds: 5 }   # `psf review` stop rule (OCR delegate loop)
   verify_command: bash scripts/e2e.sh
 limits:
   max_attempts: 3

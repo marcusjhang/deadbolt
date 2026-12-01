@@ -107,3 +107,24 @@ public enum LockMachine {
         return max(Int(ceil(seconds / 60.0)), 1)
     }
 }
+
+public enum LockGuardError: Error, Equatable, CustomStringConvertible {
+    case locked(operation: String)
+
+    public var description: String {
+        switch self {
+        case .locked(let operation):
+            return "\(operation) is not allowed while locked; unlock with your enrolled key first"
+        }
+    }
+}
+
+/// Refuses changes that could end a lock without the enrolled key: changing
+/// keys, resetting state, or removing entries from the block list.
+public enum LockGuard {
+    public static func requireUnlocked(_ store: LockStore, for operation: String) throws {
+        if try store.read() == .locked {
+            throw LockGuardError.locked(operation: operation)
+        }
+    }
+}
