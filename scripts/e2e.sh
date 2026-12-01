@@ -189,6 +189,31 @@ if DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" unlock --fake "$STATE_DIR/
 fi
 [[ "$(DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" status --fake "$STATE_DIR/mismatch.json")" == *'state: locked'* ]]
 
+echo "== while locked: enrolling another device, unenroll, reset and block removals are refused =="
+KEYS_BEFORE="$(DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" keys --json)"
+ENROLLED_FP="$(echo "$KEYS_BEFORE" | sed -n 's/.*"fingerprint" : "\([0-9a-f]*\)".*/\1/p' | head -1)"
+[[ -n "$ENROLLED_FP" ]]
+# adding to the block list while locked is allowed (it only tightens the lock)
+DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" block add-domain example.com >/dev/null
+DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" block add-app com.example.app >/dev/null
+BLOCK_BEFORE="$(DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" block list --json)"
+for cmd in "enroll Other --fake $STATE_DIR/mismatch.json" "unenroll $ENROLLED_FP" "reset --force" \
+           "block remove-domain example.com" "block remove-app com.example.app"; do
+    # shellcheck disable=SC2086
+    if DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" $cmd >/dev/null 2>&1; then
+        echo "expected '$cmd' to be refused while locked" >&2
+        exit 1
+    fi
+done
+[[ "$(DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" keys --json)" == "$KEYS_BEFORE" ]]
+[[ "$(DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" block list --json)" == "$BLOCK_BEFORE" ]]
+[[ "$BLOCK_BEFORE" == *example.com* && "$BLOCK_BEFORE" == *com.example.app* ]]
+if DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" unlock --fake "$STATE_DIR/mismatch.json" >/dev/null 2>&1; then
+    echo "expected unlock with the other device to still fail" >&2
+    exit 1
+fi
+[[ "$(DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" status --fake "$STATE_DIR/mismatch.json")" == *'state: locked'* ]]
+
 echo "== unlock succeeds when matching key attached =="
 DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" unlock --fake "$KEYS_FIXTURE"
 STATUS_UNLOCKED="$(DEADBOLT_STATE_DIR="$STATE_DIR" "$BIN/deadboltctl" status --fake "$KEYS_FIXTURE")"
@@ -249,6 +274,8 @@ cat > "$APPS_FILE" <<'JSON'
 JSON
 
 echo "== enforce --dry-run changes nothing =="
+# keys are enrolled before locking; enrollment is refused while locked
+DEADBOLT_STATE_DIR="$BLOCK_STATE" "$BIN/deadboltctl" enroll 1 --fake "$KEYS_FIXTURE" --label "E2E Unlock"
 DEADBOLT_STATE_DIR="$BLOCK_STATE" "$BIN/deadboltctl" lock
 DRY_OUT="$(DEADBOLT_STATE_DIR="$BLOCK_STATE" DEADBOLT_FAKE_APPS="$APPS_FILE" "$BIN/deadboltctl" enforce --dry-run --hosts-path "$HOSTS_FILE")"
 echo "$DRY_OUT"
@@ -274,7 +301,6 @@ DEADBOLT_STATE_DIR="$BLOCK_STATE" DEADBOLT_FAKE_APPS="$APPS_FILE" "$BIN/deadbolt
 [[ "$(grep -c 'BEGIN DEADBOLT' "$HOSTS_FILE")" == "1" ]]
 
 echo "== enforce while unlocked clears the hosts block =="
-DEADBOLT_STATE_DIR="$BLOCK_STATE" "$BIN/deadboltctl" enroll 1 --fake "$KEYS_FIXTURE" --label "E2E Unlock"
 DEADBOLT_STATE_DIR="$BLOCK_STATE" "$BIN/deadboltctl" unlock --fake "$KEYS_FIXTURE"
 UNLOCK_OUT="$(DEADBOLT_STATE_DIR="$BLOCK_STATE" DEADBOLT_FAKE_APPS="$APPS_FILE" "$BIN/deadboltctl" enforce --hosts-path "$HOSTS_FILE")"
 echo "$UNLOCK_OUT"
@@ -304,9 +330,9 @@ LOCK_ENFORCE_HOSTS="$(mktemp -t deadbolt-hosts-lockenf)"
 trap 'rm -f "$FIXTURE" "$KEYS_FIXTURE" "$EMPTY_FIXTURE" "$HOSTS_FILE" "$APPS_FILE" "$NOTWRITABLE_HOSTS" "$LOCK_ENFORCE_HOSTS"; rm -rf "$STATE_DIR" "$E_STATE" "$D_STATE" "$I_STATE" "$BLOCK_STATE" "$NOTWRITABLE_STATE" "$LOCK_ENFORCE_STATE"' EXIT
 printf '# keep me\n' > "$LOCK_ENFORCE_HOSTS"
 DEADBOLT_STATE_DIR="$LOCK_ENFORCE_STATE" "$BIN/deadboltctl" block add-domain example.com
+DEADBOLT_STATE_DIR="$LOCK_ENFORCE_STATE" "$BIN/deadboltctl" enroll 1 --fake "$KEYS_FIXTURE" --label "lockenf"
 DEADBOLT_STATE_DIR="$LOCK_ENFORCE_STATE" DEADBOLT_HOSTS_PATH="$LOCK_ENFORCE_HOSTS" DEADBOLT_FAKE_APPS="$APPS_FILE" "$BIN/deadboltctl" lock
 grep -q 'BEGIN DEADBOLT' "$LOCK_ENFORCE_HOSTS"
-DEADBOLT_STATE_DIR="$LOCK_ENFORCE_STATE" "$BIN/deadboltctl" enroll 1 --fake "$KEYS_FIXTURE" --label "lockenf"
 DEADBOLT_STATE_DIR="$LOCK_ENFORCE_STATE" DEADBOLT_HOSTS_PATH="$LOCK_ENFORCE_HOSTS" "$BIN/deadboltctl" unlock --fake "$KEYS_FIXTURE"
 ! grep -q 'BEGIN DEADBOLT' "$LOCK_ENFORCE_HOSTS"
 

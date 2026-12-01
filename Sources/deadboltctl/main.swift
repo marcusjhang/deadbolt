@@ -157,6 +157,7 @@ func runEnroll(_ arguments: [String]) {
             exit(1)
         }
         try EnrollmentPolicy.validate(device, allowWeak: allowWeak, allowInternal: allowInternal)
+        try LockGuard.requireUnlocked(LockStore(directory: StateDirectory.resolve()), for: "enroll")
 
         let label = value(for: "--label", in: arguments) ?? device.displayName
         let assessment = device.assessment
@@ -209,6 +210,7 @@ func runUnenroll(_ arguments: [String]) {
         exit(2)
     }
     do {
+        try LockGuard.requireUnlocked(LockStore(directory: StateDirectory.resolve()), for: "unenroll")
         let removed = try KeyRegistry(directory: StateDirectory.resolve()).unenroll(selectorValue)
         if removed == 0 {
             fputs("error: no enrolled key matches '\(selectorValue)'\n", stderr)
@@ -337,6 +339,7 @@ func runReset(_ arguments: [String]) {
         exit(2)
     }
     do {
+        try LockGuard.requireUnlocked(LockStore(directory: StateDirectory.resolve()), for: "reset")
         try KeyRegistry(directory: StateDirectory.resolve()).removeAll()
         try LockStore(directory: StateDirectory.resolve()).remove()
         print("reset complete")
@@ -373,6 +376,7 @@ func runBlock(_ arguments: [String]) {
                 fputs("error: remove-domain requires a domain\n", stderr)
                 exit(2)
             }
+            try LockGuard.requireUnlocked(LockStore(directory: StateDirectory.resolve()), for: "block remove-domain")
             try store.removeDomain(domain)
             print("removed domain \(domain)")
         case "add-app":
@@ -387,6 +391,7 @@ func runBlock(_ arguments: [String]) {
                 fputs("error: remove-app requires a bundle identifier\n", stderr)
                 exit(2)
             }
+            try LockGuard.requireUnlocked(LockStore(directory: StateDirectory.resolve()), for: "block remove-app")
             try store.removeApp(bundleID)
             print("removed app \(bundleID)")
         case "list":

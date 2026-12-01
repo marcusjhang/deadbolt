@@ -104,4 +104,22 @@ final class LockStateTests: XCTestCase {
         let resolved = StateDirectory.resolve(environment: [:])
         XCTAssertTrue(resolved.path.hasSuffix("Library/Application Support/Deadbolt"))
     }
+
+    // Changing keys, resetting, or loosening the block list while locked would
+    // let a different USB device (or no device) end the lock.
+    func testGuardAllowsChangesWhileUnlocked() throws {
+        XCTAssertNoThrow(try LockGuard.requireUnlocked(store, for: "enroll"))
+    }
+
+    func testGuardRefusesChangesWhileLocked() throws {
+        try store.write(.locked)
+        XCTAssertThrowsError(try LockGuard.requireUnlocked(store, for: "enroll")) { error in
+            XCTAssertEqual(error as? LockGuardError, .locked(operation: "enroll"))
+        }
+    }
+
+    func testGuardRefusesChangesDuringTimedLock() throws {
+        try store.write(.locked, lockedUntil: Date().addingTimeInterval(600))
+        XCTAssertThrowsError(try LockGuard.requireUnlocked(store, for: "reset"))
+    }
 }
