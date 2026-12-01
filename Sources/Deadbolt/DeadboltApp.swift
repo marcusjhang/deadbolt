@@ -116,6 +116,9 @@ struct MenuBarMenu: View {
             }
             Text("Key: \(model.attachedKeyDescription)")
                 .font(.callout)
+            Text("Helper: \(model.helperText)")
+                .font(.callout)
+                .foregroundStyle(.secondary)
             if let remaining = model.remainingTimeString {
                 Text(remaining)
                     .font(.callout)

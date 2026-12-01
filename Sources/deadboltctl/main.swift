@@ -41,6 +41,8 @@ case "config":
     runConfig(Array(arguments.dropFirst()))
 case "watch":
     runWatch(Array(arguments.dropFirst()))
+case "agent":
+    runAgent(Array(arguments.dropFirst()))
 default:
     printUsage()
     exit(2)
@@ -61,6 +63,7 @@ func printUsage() {
     print("  config set <key> <value>")
     print("  config list [--json]")
     print("  watch [--interval <seconds>] [--hosts-path <path>] [--once]")
+    print("  agent install|uninstall|status [--json]")
     print("  reset --force")
     print("  block add-domain <domain>")
     print("  block remove-domain <domain>")
@@ -70,7 +73,8 @@ func printUsage() {
     print("  enforce [--dry-run] [--hosts-path <path>]")
     print("environment: DEADBOLT_FAKE_DEVICES=<fixture.json>, DEADBOLT_STATE_DIR=<dir>,")
     print("             DEADBOLT_HOSTS_PATH=<hosts-path>, DEADBOLT_FAKE_APPS=<fixture.json>,")
-    print("             DEADBOLT_NOW=<RFC3339>")
+    print("             DEADBOLT_NOW=<RFC3339>, DEADBOLT_LAUNCH_AGENTS_DIR=<dir>,")
+    print("             DEADBOLT_LAUNCHCTL=<launchctl-path>")
 }
 
 func resolveSource(arguments: [String]) throws -> DeviceSource {
@@ -536,9 +540,96 @@ private struct ConfigList: Encodable {
     let lockOnKeyRemoval: Bool
 }
 
-private struct WatchOutcome {
-    let state: LockState
-    let hostsAction: EnforcementResult.HostsAction
+private struct AgentStatusReport: Encodable {
+    let installed: Bool
+    let loaded: Bool
+    let state: String
+}
+
+func runAgent(_ arguments: [String]) {
+    guard let sub = arguments.first else {
+        fputs("error: agent requires a subcommand (install/uninstall/status)\n", stderr)
+        exit(2)
+    }
+    let json = arguments.contains("--json")
+    let manager = resolveLaunchAgentManager()
+    do {
+        switch sub {
+        case "install":
+            try manager.install()
+            if json {
+                printAgentStatus(manager.status())
+            } else {
+                print("installed \(LaunchAgentManager.label)")
+                print("plist: \(manager.plistURL.path)")
+            }
+        case "uninstall":
+            try manager.uninstall()
+            if json {
+                printAgentStatus(manager.status())
+            } else {
+                print("uninstalled \(LaunchAgentManager.label)")
+            }
+        case "status":
+            let status = manager.status()
+            if json {
+                printAgentStatus(status)
+            } else {
+                print("installed: \(status.installed ? "yes" : "no")")
+                print("loaded: \(status.loaded ? "yes" : "no")")
+                print("state: \(status.state)")
+            }
+        default:
+            fputs("error: unknown agent subcommand '\(sub)'\n", stderr)
+            exit(2)
+        }
+    } catch {
+        fputs("error: \(error)\n", stderr)
+        exit(1)
+    }
+}
+
+private func printAgentStatus(_ status: LaunchAgentStatus) {
+    let report = AgentStatusReport(
+        installed: status.installed,
+        loaded: status.loaded,
+        state: status.state
+    )
+    let data = try! DeadboltJSON.encoder.encode(report)
+    print(String(data: data, encoding: .utf8) ?? "")
+}
+
+func resolveLaunchAgentManager() -> LaunchAgentManager {
+    let environment = ProcessInfo.processInfo.environment
+    let runner: LaunchctlRunner
+    if let path = environment["DEADBOLT_LAUNCHCTL"], !path.isEmpty {
+        runner = SystemLaunchctlRunner(executablePath: path)
+    } else {
+        runner = SystemLaunchctlRunner()
+    }
+    let stateDirectory = environment["DEADBOLT_STATE_DIR"].flatMap { value in
+        value.isEmpty ? nil : URL(fileURLWithPath: value, isDirectory: true)
+    }
+    let hostsPath = environment["DEADBOLT_HOSTS_PATH"].flatMap { $0.isEmpty ? nil : $0 }
+    return LaunchAgentManager(
+        agentsDirectory: LaunchAgentPaths.agentsDirectory(environment: environment),
+        executablePath: absoluteExecutablePath(),
+        stateDirectory: stateDirectory,
+        hostsPath: hostsPath,
+        runner: runner
+    )
+}
+
+func absoluteExecutablePath() -> String {
+    let argument = CommandLine.arguments.first ?? "deadboltctl"
+    let url: URL
+    if argument.hasPrefix("/") {
+        url = URL(fileURLWithPath: argument)
+    } else {
+        url = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+            .appendingPathComponent(argument)
+    }
+    return url.standardizedFileURL.resolvingSymlinksInPath().path
 }
 
 private func handleSIGINT(_ signal: Int32) {
@@ -548,20 +639,40 @@ private func handleSIGINT(_ signal: Int32) {
 func runWatch(_ arguments: [String]) {
     let once = arguments.contains("--once")
     let interval = Int(value(for: "--interval", in: arguments) ?? "") ?? 2
+    let hostsPath = configuredHostsPath(arguments: arguments)
+        ?? HostsPath.resolve(explicit: nil, environment: ProcessInfo.processInfo.environment)
+
+    let engine: WatchEngine
+    do {
+        engine = WatchEngine(
+            stateDirectory: StateDirectory.resolve(),
+            hostsPath: hostsPath,
+            deviceSource: try resolveSource(arguments: arguments),
+            terminator: try resolveTerminator()
+        )
+    } catch {
+        fputs("error: \(error)\n", stderr)
+        exit(1)
+    }
 
     if once {
-        if let outcome = watchPass(arguments: arguments) {
+        do {
+            let outcome = try engine.tick()
             print("state: \(outcome.state.rawValue)")
             print("hosts: \(outcome.hostsAction == .applied ? "applied" : "cleared")")
+            exit(0)
+        } catch {
+            fputs("error: \(error)\n", stderr)
+            exit(1)
         }
-        exit(0)
     }
 
     signal(SIGINT, handleSIGINT)
     var lastState: LockState?
     var lastHostsAction: EnforcementResult.HostsAction?
     while true {
-        if let outcome = watchPass(arguments: arguments) {
+        do {
+            let outcome = try engine.tick()
             if lastState != outcome.state {
                 print("state: \(outcome.state.rawValue)")
                 lastState = outcome.state
@@ -570,54 +681,10 @@ func runWatch(_ arguments: [String]) {
                 print("hosts: \(outcome.hostsAction == .applied ? "applied" : "cleared")")
                 lastHostsAction = outcome.hostsAction
             }
+        } catch {
+            fputs("error: \(error)\n", stderr)
         }
         Thread.sleep(forTimeInterval: TimeInterval(max(1, interval)))
-    }
-}
-
-private func watchPass(arguments: [String]) -> WatchOutcome? {
-    let stateDir = StateDirectory.resolve()
-    do {
-        let store = LockStore(directory: stateDir)
-        let snapshot = try store.readSnapshot()
-        let now = Clock.now()
-        let lockOnKeyRemoval = try ConfigStore(directory: stateDir).lockOnKeyRemoval()
-        let keys = try KeyRegistry(directory: stateDir).load()
-        let source = try resolveSource(arguments: arguments)
-        let devices = try source.listDevices()
-        let attached = LockMachine.attachedKey(devices: devices, keys: keys) != nil
-
-        let nextState = Watch.nextState(
-            snapshot: snapshot,
-            lockOnKeyRemoval: lockOnKeyRemoval,
-            attachedKey: attached,
-            now: now
-        )
-        let next = LockSnapshot(
-            state: nextState,
-            lockedUntil: nextState == .locked ? snapshot.lockedUntil : nil,
-            apps: nextState == .locked ? snapshot.apps : []
-        )
-        if next != snapshot {
-            try store.write(next.state, lockedUntil: next.lockedUntil, apps: next.apps)
-        }
-
-        let blockList = try BlockStore(directory: stateDir).load()
-        let terminator = try resolveTerminator()
-        let hostsPath = configuredHostsPath(arguments: arguments)
-            ?? HostsPath.resolve(explicit: nil, environment: ProcessInfo.processInfo.environment)
-        let report = try Enforcer.run(
-            snapshot: next,
-            blockList: blockList,
-            hostsBlocker: HostsBlocker(hostsPath: hostsPath),
-            terminator: terminator,
-            dryRun: false,
-            now: now
-        )
-        return WatchOutcome(state: next.state, hostsAction: report.hostsAction)
-    } catch {
-        fputs("error: \(error)\n", stderr)
-        return nil
     }
 }
 

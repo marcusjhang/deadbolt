@@ -386,7 +386,13 @@ SESSION_STATE="$(mktemp -d -t deadbolt-state-session)"
 SESSION_HOSTS="$(mktemp -t deadbolt-hosts-session)"
 SESSION_APPS="$(mktemp -t deadbolt-apps-session).json"
 SKIP_STATE="$(mktemp -d -t deadbolt-state-session-skip)"
-trap 'rm -f "$FIXTURE" "$KEYS_FIXTURE" "$EMPTY_FIXTURE" "$HOSTS_FILE" "$APPS_FILE" "$NOTWRITABLE_HOSTS" "$LOCK_ENFORCE_HOSTS" "$NOTWRITABLE_LOCK_HOSTS" "$DIAG_FILE" "$WATCH_HOSTS" "$WATCH_APPS" "$SESSION_HOSTS" "$SESSION_APPS"; rm -rf "$STATE_DIR" "$E_STATE" "$D_STATE" "$I_STATE" "$BLOCK_STATE" "$NOTWRITABLE_STATE" "$LOCK_ENFORCE_STATE" "$NOTWRITABLE_LOCK_STATE" "$DIAG_STATE" "$TIMED_STATE" "$CFG_STATE" "$WATCH_STATE" "$SESSION_STATE" "$SKIP_STATE"' EXIT
+AGENT_DIR="$(mktemp -d -t deadbolt-launch-agents)"
+AGENT_STATE="$(mktemp -d -t deadbolt-state-agent)"
+AGENT_LOG="$(mktemp -t deadbolt-launchctl-log)"
+FAKE_LAUNCHCTL="$(mktemp -t deadbolt-fake-launchctl)"
+KEY_ARRIVAL_STATE="$(mktemp -d -t deadbolt-state-arrival)"
+KEY_ARRIVAL_HOSTS="$(mktemp -t deadbolt-hosts-arrival)"
+trap 'rm -f "$FIXTURE" "$KEYS_FIXTURE" "$EMPTY_FIXTURE" "$HOSTS_FILE" "$APPS_FILE" "$NOTWRITABLE_HOSTS" "$LOCK_ENFORCE_HOSTS" "$NOTWRITABLE_LOCK_HOSTS" "$DIAG_FILE" "$WATCH_HOSTS" "$WATCH_APPS" "$SESSION_HOSTS" "$SESSION_APPS" "$FAKE_LAUNCHCTL" "$AGENT_LOG" "$AGENT_LOG.loaded" "$KEY_ARRIVAL_HOSTS"; rm -rf "$STATE_DIR" "$E_STATE" "$D_STATE" "$I_STATE" "$BLOCK_STATE" "$NOTWRITABLE_STATE" "$LOCK_ENFORCE_STATE" "$NOTWRITABLE_LOCK_STATE" "$DIAG_STATE" "$TIMED_STATE" "$CFG_STATE" "$WATCH_STATE" "$SESSION_STATE" "$SKIP_STATE" "$AGENT_DIR" "$AGENT_STATE" "$KEY_ARRIVAL_STATE"' EXIT
 printf '# keep\n' > "$SESSION_HOSTS"
 cat > "$SESSION_APPS" <<'JSON'
 [
@@ -477,6 +483,105 @@ WPID=$!
 sleep 1.5
 kill -INT "$WPID"
 wait "$WPID"
+
+cat > "$FAKE_LAUNCHCTL" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+log="$DEADBOLT_FAKE_LAUNCHCTL_LOG"
+printf '%s\n' "$*" >> "$log"
+marker="${DEADBOLT_FAKE_LAUNCHCTL_LOG}.loaded"
+case "${1:-}" in
+    bootstrap) : > "$marker"; exit 0 ;;
+    bootout) rm -f "$marker"; exit 0 ;;
+    print) [[ -f "$marker" ]] && exit 0 || exit 3 ;;
+esac
+exit 0
+SH
+chmod +x "$FAKE_LAUNCHCTL"
+AGENT_ENV=(env DEADBOLT_LAUNCH_AGENTS_DIR="$AGENT_DIR" DEADBOLT_LAUNCHCTL="$FAKE_LAUNCHCTL" DEADBOLT_FAKE_LAUNCHCTL_LOG="$AGENT_LOG" DEADBOLT_STATE_DIR="$AGENT_STATE")
+
+echo "== agent status before install reports not installed =="
+AGENT_STATUS="$("${AGENT_ENV[@]}" "$BIN/deadboltctl" agent status)"
+echo "$AGENT_STATUS"
+[[ "$AGENT_STATUS" == *'installed: no'* ]]
+[[ "$AGENT_STATUS" == *'state: not installed'* ]]
+[[ ! -f "$AGENT_DIR/ai.deadbolt.watch.plist" ]]
+
+echo "== agent install writes the watch plist and bootstraps gui/$UID =="
+AGENT_HOSTS="$KEY_ARRIVAL_HOSTS"
+AGENT_ENV+=(DEADBOLT_HOSTS_PATH="$AGENT_HOSTS")
+"${AGENT_ENV[@]}" "$BIN/deadboltctl" agent install
+PLIST="$AGENT_DIR/ai.deadbolt.watch.plist"
+[[ -f "$PLIST" ]]
+plutil -lint "$PLIST"
+[[ "$(plutil -extract Label raw "$PLIST")" == "ai.deadbolt.watch" ]]
+[[ "$(plutil -extract RunAtLoad raw "$PLIST")" == "true" ]]
+[[ "$(plutil -extract KeepAlive raw "$PLIST")" == "true" ]]
+[[ "$(plutil -extract ProgramArguments.1 raw "$PLIST")" == "watch" ]]
+PLIST_EXEC="$(plutil -extract ProgramArguments.0 raw "$PLIST")"
+[[ "$PLIST_EXEC" = /* ]]
+[[ "$PLIST_EXEC" == */deadboltctl ]]
+[[ "$(plutil -extract EnvironmentVariables.DEADBOLT_STATE_DIR raw "$PLIST")" == "$AGENT_STATE" ]]
+[[ "$(plutil -extract EnvironmentVariables.DEADBOLT_HOSTS_PATH raw "$PLIST")" == "$AGENT_HOSTS" ]]
+grep -q "^bootstrap gui/$UID $PLIST$" "$AGENT_LOG"
+
+echo "== agent install is idempotent and status reports running =="
+"${AGENT_ENV[@]}" "$BIN/deadboltctl" agent install
+AGENT_JSON="$("${AGENT_ENV[@]}" "$BIN/deadboltctl" agent status --json)"
+echo "$AGENT_JSON"
+[[ "$AGENT_JSON" == *'"installed" : true'* ]]
+[[ "$AGENT_JSON" == *'"loaded" : true'* ]]
+[[ "$AGENT_JSON" == *'"state" : "running"'* ]]
+[[ "$(grep -c '^bootstrap ' "$AGENT_LOG")" == "2" ]]
+
+echo "== agent uninstall removes the plist and is idempotent =="
+"${AGENT_ENV[@]}" "$BIN/deadboltctl" agent uninstall
+[[ ! -f "$PLIST" ]]
+"${AGENT_ENV[@]}" "$BIN/deadboltctl" agent uninstall
+[[ "$("${AGENT_ENV[@]}" "$BIN/deadboltctl" agent status)" == *'state: not installed'* ]]
+
+echo "== a persisted lock outlives the UI and only an enrolled key arrival ends it =="
+printf '# keep\n' > "$KEY_ARRIVAL_HOSTS"
+DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" "$BIN/deadboltctl" block add-domain example.com
+DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" "$BIN/deadboltctl" enroll 1 --fake "$KEYS_FIXTURE" --label "Arrival Key"
+DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" "$BIN/deadboltctl" lock
+[[ "$(DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" "$BIN/deadboltctl" status --fake "$EMPTY_FIXTURE")" == *'state: locked'* ]]
+
+# The helper's first tick records that no key is present.
+ARRIVAL_WATCH="$(DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" DEADBOLT_FAKE_DEVICES="$EMPTY_FIXTURE" DEADBOLT_FAKE_APPS="$WATCH_APPS" "$BIN/deadboltctl" watch --once --hosts-path "$KEY_ARRIVAL_HOSTS")"
+echo "$ARRIVAL_WATCH"
+[[ "$ARRIVAL_WATCH" == *'state: locked'* ]]
+grep -q 'BEGIN DEADBOLT' "$KEY_ARRIVAL_HOSTS"
+
+# A different device never ends the lock.
+cat > "$KEY_ARRIVAL_STATE/mismatch.json" <<'JSON'
+[
+  {"vendorID": 1234, "productID": 5678, "serialNumber": "DIFFERENT-SERIAL-99", "name": "Other Key"}
+]
+JSON
+ARRIVAL_MISMATCH="$(DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" DEADBOLT_FAKE_DEVICES="$KEY_ARRIVAL_STATE/mismatch.json" DEADBOLT_FAKE_APPS="$WATCH_APPS" "$BIN/deadboltctl" watch --once --hosts-path "$KEY_ARRIVAL_HOSTS")"
+echo "$ARRIVAL_MISMATCH"
+[[ "$ARRIVAL_MISMATCH" == *'state: locked'* ]]
+grep -q 'BEGIN DEADBOLT' "$KEY_ARRIVAL_HOSTS"
+
+# The enrolled key arrives: the helper unlocks and clears enforcement.
+ARRIVAL_KEY="$(DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" DEADBOLT_FAKE_DEVICES="$KEYS_FIXTURE" DEADBOLT_FAKE_APPS="$WATCH_APPS" "$BIN/deadboltctl" watch --once --hosts-path "$KEY_ARRIVAL_HOSTS")"
+echo "$ARRIVAL_KEY"
+[[ "$ARRIVAL_KEY" == *'state: unlocked'* ]]
+[[ "$(DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" "$BIN/deadboltctl" status --fake "$KEYS_FIXTURE")" == *'state: unlocked'* ]]
+! grep -q 'BEGIN DEADBOLT' "$KEY_ARRIVAL_HOSTS"
+
+echo "== a key arrival never shortens a timed session =="
+ARRIVAL_NOW="2026-04-01T00:00:00Z"
+ARRIVAL_LATER="2026-04-01T00:31:00Z"
+DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" DEADBOLT_NOW="$ARRIVAL_NOW" "$BIN/deadboltctl" lock --for 30
+DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" DEADBOLT_NOW="$ARRIVAL_NOW" DEADBOLT_FAKE_DEVICES="$EMPTY_FIXTURE" DEADBOLT_FAKE_APPS="$WATCH_APPS" "$BIN/deadboltctl" watch --once --hosts-path "$KEY_ARRIVAL_HOSTS" | grep -q 'state: locked'
+TIMED_KEY_ARRIVAL="$(DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" DEADBOLT_NOW="$ARRIVAL_NOW" DEADBOLT_FAKE_DEVICES="$KEYS_FIXTURE" DEADBOLT_FAKE_APPS="$WATCH_APPS" "$BIN/deadboltctl" watch --once --hosts-path "$KEY_ARRIVAL_HOSTS")"
+echo "$TIMED_KEY_ARRIVAL"
+[[ "$TIMED_KEY_ARRIVAL" == *'state: locked'* ]]
+[[ "$(DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" DEADBOLT_NOW="$ARRIVAL_NOW" "$BIN/deadboltctl" status --json --fake "$KEYS_FIXTURE")" == *'"remainingMinutes" : 30'* ]]
+DEADBOLT_STATE_DIR="$KEY_ARRIVAL_STATE" DEADBOLT_NOW="$ARRIVAL_LATER" DEADBOLT_FAKE_DEVICES="$KEYS_FIXTURE" DEADBOLT_FAKE_APPS="$WATCH_APPS" "$BIN/deadboltctl" watch --once --hosts-path "$KEY_ARRIVAL_HOSTS" | grep -q 'state: unlocked'
+! grep -q 'BEGIN DEADBOLT' "$KEY_ARRIVAL_HOSTS"
 
 echo "== make-app.sh builds and signs Deadbolt.app =="
 bash scripts/make-app.sh

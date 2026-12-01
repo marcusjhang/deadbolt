@@ -126,6 +126,29 @@ final class MenuBarModelTests: XCTestCase {
         XCTAssertTrue(elapsed.unlockEnabled)
     }
 
+    func testHelperTextReportsRunningOrNotInstalled() {
+        let running = MenuBarModel(
+            state: .unlocked, devices: [], keys: [],
+            helperStatus: LaunchAgentStatus(installed: true, loaded: true)
+        )
+        XCTAssertEqual(running.helperText, "running")
+
+        let missing = MenuBarModel(
+            state: .unlocked, devices: [], keys: [],
+            helperStatus: LaunchAgentStatus(installed: false, loaded: false)
+        )
+        XCTAssertEqual(missing.helperText, "not installed")
+
+        let stopped = MenuBarModel(
+            state: .unlocked, devices: [], keys: [],
+            helperStatus: LaunchAgentStatus(installed: true, loaded: false)
+        )
+        XCTAssertEqual(stopped.helperText, "not running")
+
+        let unknown = MenuBarModel(state: .unlocked, devices: [], keys: [])
+        XCTAssertEqual(unknown.helperText, "not installed")
+    }
+
     func testRemainingTimeStringWhileTimedLockActive() {
         let until = Clock.parseRFC3339("2026-01-01T00:30:00Z")!
 

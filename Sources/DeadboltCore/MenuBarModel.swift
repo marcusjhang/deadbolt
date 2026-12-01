@@ -12,6 +12,7 @@ public struct MenuBarModel: Equatable, Sendable {
     public let keys: [KeyRecord]
     public let sessionApps: [String]
     public let availableApps: [RunningApp]
+    public let helperStatus: LaunchAgentStatus?
 
     public init(
         state: LockState,
@@ -20,7 +21,8 @@ public struct MenuBarModel: Equatable, Sendable {
         lockedUntil: Date? = nil,
         now: Date = Date(),
         sessionApps: [String] = [],
-        availableApps: [RunningApp] = []
+        availableApps: [RunningApp] = [],
+        helperStatus: LaunchAgentStatus? = nil
     ) {
         self.state = state
         self.lockedUntil = lockedUntil
@@ -29,6 +31,7 @@ public struct MenuBarModel: Equatable, Sendable {
         self.keys = keys
         self.sessionApps = sessionApps
         self.availableApps = availableApps
+        self.helperStatus = helperStatus
     }
 
     /// Convenience initializer backed by a device source and key registry, so
@@ -42,7 +45,8 @@ public struct MenuBarModel: Equatable, Sendable {
         lockedUntil: Date? = nil,
         now: Date = Date(),
         sessionApps: [String] = [],
-        availableApps: [RunningApp] = []
+        availableApps: [RunningApp] = [],
+        helperStatus: LaunchAgentStatus? = nil
     ) {
         self.init(
             state: state,
@@ -51,7 +55,8 @@ public struct MenuBarModel: Equatable, Sendable {
             lockedUntil: lockedUntil,
             now: now,
             sessionApps: sessionApps,
-            availableApps: availableApps
+            availableApps: availableApps,
+            helperStatus: helperStatus
         )
     }
 
@@ -105,6 +110,12 @@ public struct MenuBarModel: Equatable, Sendable {
     /// Human-readable description of the attached key, or "none".
     public var attachedKeyDescription: String {
         attachedKey?.label ?? "none"
+    }
+
+    /// Whether the enforcing helper is running, installed but stopped, or not
+    /// installed.
+    public var helperText: String {
+        helperStatus?.state ?? "not installed"
     }
 
     /// All enrolled keys, with their tiers.

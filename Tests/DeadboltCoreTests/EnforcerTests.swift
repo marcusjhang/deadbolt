@@ -76,6 +76,36 @@ final class EnforcerTests: XCTestCase {
         XCTAssertFalse(try read(path).contains(HostsBlocker.startMarker))
     }
 
+    func testEnforceKeepsTerminatingAfterOneTerminationThrowsThenRethrows() throws {
+        let terminator = FailingTerminator(
+            running: [
+                RunningApp(bundleIdentifier: "com.example.One", name: "One"),
+                RunningApp(bundleIdentifier: "com.example.Two", name: "Two"),
+                RunningApp(bundleIdentifier: "com.example.Three", name: "Three"),
+            ],
+            failing: "com.example.One"
+        )
+
+        XCTAssertThrowsError(
+            try Enforcer.run(
+                snapshot: LockSnapshot(state: .locked),
+                blockList: BlockList(apps: [
+                    "com.example.One", "com.example.Two", "com.example.Three",
+                ]),
+                hostsBlocker: nil,
+                terminator: terminator,
+                dryRun: false,
+                now: Date()
+            )
+        ) { error in
+            XCTAssertEqual(error as? TerminateFailure, .refused("com.example.One"))
+        }
+        XCTAssertEqual(
+            terminator.terminated.map(\.bundleIdentifier),
+            ["com.example.Two", "com.example.Three"]
+        )
+    }
+
     func testEnforceUnlockedClearsHosts() throws {
         let path = try makeTempHosts(content: "# keep\n127.0.0.1 localhost\n")
         defer { try? FileManager.default.removeItem(atPath: path) }
@@ -95,5 +125,37 @@ final class EnforcerTests: XCTestCase {
         XCTAssertEqual(report.hostsAction, .cleared)
         XCTAssertFalse(try read(path).contains(HostsBlocker.startMarker))
         XCTAssertTrue(try read(path).contains("127.0.0.1 localhost"))
+    }
+}
+
+enum TerminateFailure: Error, Equatable {
+    case refused(String)
+}
+
+/// A terminator that fails on one selected app so the remaining apps can be
+/// observed after the throw.
+final class FailingTerminator: AppTerminator {
+    let running: [RunningApp]
+    let failing: String
+    private(set) var terminated: [RunningApp] = []
+
+    init(running: [RunningApp], failing: String) {
+        self.running = running
+        self.failing = failing
+    }
+
+    func runningApps() throws -> [RunningApp] {
+        running
+    }
+
+    func blockedRunningApps(bundleIdentifiers: Set<String>) throws -> [RunningApp] {
+        running.filter { bundleIdentifiers.contains($0.bundleIdentifier) }
+    }
+
+    func terminate(_ app: RunningApp) throws {
+        guard app.bundleIdentifier != failing else {
+            throw TerminateFailure.refused(app.bundleIdentifier)
+        }
+        terminated.append(app)
     }
 }

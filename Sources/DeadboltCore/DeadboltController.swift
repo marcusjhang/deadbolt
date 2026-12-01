@@ -10,19 +10,24 @@ public struct DeadboltController {
     public let deviceSource: DeviceSource
     public let terminator: AppTerminator
     private let clock: () -> Date
+    private let helperStatus: () -> LaunchAgentStatus
 
     public init(
         stateDirectory: URL,
         hostsPath: String,
         deviceSource: DeviceSource,
         terminator: AppTerminator,
-        now: @escaping () -> Date = { Clock.now() }
+        now: @escaping () -> Date = { Clock.now() },
+        helperStatus: @escaping () -> LaunchAgentStatus = {
+            LaunchAgentStatus(installed: false, loaded: false)
+        }
     ) {
         self.stateDirectory = stateDirectory
         self.hostsPath = hostsPath
         self.deviceSource = deviceSource
         self.terminator = terminator
         self.clock = now
+        self.helperStatus = helperStatus
     }
 
     /// The current persisted lock snapshot, including any timed-lock deadline
@@ -48,7 +53,8 @@ public struct DeadboltController {
             lockedUntil: snapshot.lockedUntil,
             now: now,
             sessionApps: snapshot.apps,
-            availableApps: availableApps()
+            availableApps: availableApps(),
+            helperStatus: helperStatus()
         )
     }
 

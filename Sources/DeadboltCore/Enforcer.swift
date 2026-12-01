@@ -54,12 +54,19 @@ public enum Enforcer {
                     LockSession.enforcedApps(blockList: blockList, snapshot: snapshot)
                 )
             )
+            var terminationError: Error?
             if !dryRun {
                 for app in blockedApps {
-                    try terminator.terminate(app)
+                    do {
+                        try terminator.terminate(app)
+                    } catch {
+                        // One stubborn app must not leave the rest running.
+                        if terminationError == nil { terminationError = error }
+                    }
                 }
             }
             if let hostsError { throw hostsError }
+            if let terminationError { throw terminationError }
             return EnforcementResult(
                 hostsAction: hostsBlocker == nil ? .skipped : .applied,
                 domains: blockList.domains.count,

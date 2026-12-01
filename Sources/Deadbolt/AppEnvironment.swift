@@ -13,6 +13,27 @@ enum AppEnvironment {
         return SystemDeviceSource()
     }
 
+    static func launchAgentManager() -> LaunchAgentManager {
+        let environment = ProcessInfo.processInfo.environment
+        let runner: LaunchctlRunner
+        if let path = environment["DEADBOLT_LAUNCHCTL"], !path.isEmpty {
+            runner = SystemLaunchctlRunner(executablePath: path)
+        } else {
+            runner = SystemLaunchctlRunner()
+        }
+        let stateDirectory = environment["DEADBOLT_STATE_DIR"].flatMap { value in
+            value.isEmpty ? nil : URL(fileURLWithPath: value, isDirectory: true)
+        }
+        let hostsPath = environment["DEADBOLT_HOSTS_PATH"].flatMap { $0.isEmpty ? nil : $0 }
+        return LaunchAgentManager(
+            agentsDirectory: LaunchAgentPaths.agentsDirectory(environment: environment),
+            executablePath: CommandLine.arguments.first ?? "deadboltctl",
+            stateDirectory: stateDirectory,
+            hostsPath: hostsPath,
+            runner: runner
+        )
+    }
+
     static func makeController() -> DeadboltController {
         DeadboltController(
             stateDirectory: StateDirectory.resolve(),
@@ -21,7 +42,8 @@ enum AppEnvironment {
                 environment: ProcessInfo.processInfo.environment
             ),
             deviceSource: resolveDeviceSource(),
-            terminator: SystemAppTerminator()
+            terminator: SystemAppTerminator(),
+            helperStatus: { launchAgentManager().status() }
         )
     }
 }
