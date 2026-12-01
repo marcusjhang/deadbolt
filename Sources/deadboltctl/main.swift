@@ -564,6 +564,8 @@ func runAgent(_ arguments: [String]) {
                 print("plist: \(manager.plistURL.path)")
             }
         case "uninstall":
+            // Removing the helper during a lock would end enforcement without the key.
+            try LockGuard.requireUnlocked(LockStore(directory: StateDirectory.resolve()), for: "agent uninstall")
             try manager.uninstall()
             if json {
                 try printAgentStatus(manager.status())

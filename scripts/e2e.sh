@@ -537,6 +537,19 @@ echo "$AGENT_JSON"
 [[ "$AGENT_JSON" == *'"state" : "running"'* ]]
 [[ "$(grep -c '^bootstrap ' "$AGENT_LOG")" == "2" ]]
 
+echo "== agent uninstall is refused while locked and keeps the helper =="
+LOCKED_AGENT_STATE="$(mktemp -d -t deadbolt-agent-locked)"
+touch "$LOCKED_AGENT_STATE/hosts"
+DEADBOLT_STATE_DIR="$LOCKED_AGENT_STATE" DEADBOLT_FAKE_APPS="$EMPTY_FIXTURE" DEADBOLT_HOSTS_PATH="$LOCKED_AGENT_STATE/hosts" \
+    "$BIN/deadboltctl" lock --for 30 --app com.example.app >/dev/null 2>&1 || true
+[[ "$(cat "$LOCKED_AGENT_STATE/state.json")" == *'"state" : "locked"'* ]]
+if "${AGENT_ENV[@]}" DEADBOLT_STATE_DIR="$LOCKED_AGENT_STATE" "$BIN/deadboltctl" agent uninstall >/dev/null 2>&1; then
+    echo "expected 'agent uninstall' to be refused while locked" >&2
+    exit 1
+fi
+[[ -f "$PLIST" ]]
+rm -rf "$LOCKED_AGENT_STATE"
+
 echo "== agent uninstall removes the plist and is idempotent =="
 "${AGENT_ENV[@]}" "$BIN/deadboltctl" agent uninstall
 [[ ! -f "$PLIST" ]]
