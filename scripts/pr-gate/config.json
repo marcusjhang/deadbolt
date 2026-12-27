@@ -1,0 +1,54 @@
+{
+  "check": [
+    "bash scripts/e2e.sh",
+    "bash scripts/make-app.sh"
+  ],
+  "ci_checks": [],
+  "verify": {
+    "surfaces": [
+      "app"
+    ],
+    "screenshots": true
+  },
+  "tests": [
+    "tests/**",
+    "test/**",
+    "**/tests/**",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/*Tests/**",
+    "**/*UITests/**",
+    "**/*Tests.swift"
+  ],
+  "tiny": [
+    "docs/**/*.md",
+    "*.md",
+    "**/*.svg",
+    "**/*.png",
+    "**/*.jpg",
+    "**/*.webp",
+    "**/*.strings",
+    "**/*.xcstrings",
+    "**/*.xcassets/**"
+  ],
+  "docs": [
+    "docs/**/*.md",
+    "*.md"
+  ],
+  "protected": [
+    ".github/**",
+    ".claude/**",
+    ".agents/**",
+    "scripts/**",
+    "AGENTS.md",
+    "**/AGENTS.md",
+    "CLAUDE.md",
+    "**/CLAUDE.md",
+    "REVIEW.md",
+    "docs/SDLC.md",
+    "sdlc.yml",
+    "sdlc.lock.json",
+    "psf.lock.json"
+  ],
+  "adapter_sha256": "7c055d327f4d56bdbf5a5f05e39e71b067ab39f7a5d96e2c3b9d623f17ee1047"
+}
